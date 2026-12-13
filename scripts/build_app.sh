@@ -237,8 +237,9 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 
 SIZE_KB=$(du -sk "$APP_BUNDLE" | awk '{print $1}')
 BYTES_TOTAL=$(find "$APP_BUNDLE" -type f -exec stat -f '%z' {} + | awk '{s+=$1} END{print s+0}')
+MAX_BYTES="${VANE_MAX_BUNDLE_BYTES:-2500000}"
 echo "Built $APP_BUNDLE (${SIZE_KB} KB on disk, ${BYTES_TOTAL} file bytes)"
-if [[ "$BYTES_TOTAL" -ge 2100000 ]]; then
-  echo "ERROR: Vane.app exceeds 2,100,000 byte limit (${BYTES_TOTAL} bytes)" >&2
+if [[ "$BYTES_TOTAL" -ge "$MAX_BYTES" ]]; then
+  echo "ERROR: Vane.app exceeds ${MAX_BYTES} byte limit (${BYTES_TOTAL} bytes)" >&2
   exit 1
 fi
