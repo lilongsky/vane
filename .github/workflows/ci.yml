@@ -1,0 +1,91 @@
+name: Vane macOS CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build, Test & Bundle Vane.app
+    # Requires Xcode 16+ / Swift 6+ toolchain for Swift Testing (`import Testing`),
+    # while Package.swift maintains swift-tools-version: 5.9 compatibility.
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect and select Xcode 16+ toolchain
+        run: |
+          sw_vers
+          if swift --version | grep -qE "Swift version 5\."; then
+            XCODE16=$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_17*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [[ -n "$XCODE16" ]]; then
+              echo "Selecting $XCODE16 for Swift Testing support..."
+              sudo xcode-select -s "$XCODE16/Contents/Developer"
+            fi
+          fi
+          xcodebuild -version || true
+          swift --version
+          clang --version
+
+      - name: Verify helper & shell scripts
+        run: |
+          bash -n scripts/build_app.sh
+          if [[ -f scripts/install_helper.sh ]]; then bash -n scripts/install_helper.sh; fi
+          if [[ -f scripts/uninstall_helper.sh ]]; then bash -n scripts/uninstall_helper.sh; fi
+
+      - name: Verify privileged helper C compilation & self-test (universal arm64 + x86_64, macOS 13.0+)
+        run: |
+          mkdir -p .build/ci-helper
+          clang -std=c11 -O2 -Wall -Wextra -Werror \
+            -mmacosx-version-min=13.0 \
+            -arch arm64 -arch x86_64 \
+            -framework CoreFoundation -framework IOKit \
+            Sources/Helper/vane_smc_helper.c \
+            -o .build/ci-helper/com.lilongsky.vane.smc-helper
+          file .build/ci-helper/com.lilongsky.vane.smc-helper
+          .build/ci-helper/com.lilongsky.vane.smc-helper --selftest
+
+      - name: Verify CSMCKit C compilation (strict warnings)
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror \
+            -mmacosx-version-min=13.0 \
+            -fsyntax-only -ISources/CSMCKit/include \
+            Sources/CSMCKit/csmc.c
+
+      - name: Build release targets (Swift 5.9+ package, native runner arch)
+        run: swift build -c release
+
+      - name: Run unit & multi-topology simulation tests (Swift Testing)
+        run: swift test
+
+      - name: Build & verify Vane.app bundle
+        run: |
+          chmod +x scripts/build_app.sh
+          ./scripts/build_app.sh
+          test -d build/Vane.app
+          test -x build/Vane.app/Contents/MacOS/Vane
+          test -x build/Vane.app/Contents/MacOS/vanectl
+          test -x build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
+          test -f build/Vane.app/Contents/Resources/LICENSE
+          test -f build/Vane.app/Contents/Resources/ACKNOWLEDGMENTS.md
+          codesign --verify --strict build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
+          codesign --verify --deep --strict build/Vane.app
+          du -sh build/Vane.app
+          ARCH_TAG="$(uname -m)"
+          ditto -c -k --sequesterRsrc --keepParent build/Vane.app "build/Vane-macOS-${ARCH_TAG}.zip"
+          ditto -c -k --sequesterRsrc .build/ci-helper/com.lilongsky.vane.smc-helper "build/vane-smc-helper-universal.zip"
+          echo "ARCH_TAG=${ARCH_TAG}" >> "$GITHUB_ENV"
+
+      - name: Upload Vane.app & universal helper artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vane-macOS-${{ env.ARCH_TAG }}
+          path: |
+            build/Vane-macOS-${{ env.ARCH_TAG }}.zip
+            build/vane-smc-helper-universal.zip
+          retention-days: 14
