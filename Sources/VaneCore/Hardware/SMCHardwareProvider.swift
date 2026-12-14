@@ -31,6 +31,7 @@ public struct FusedThermalDomains: Equatable, Sendable {
     public var gpuAverage: Double
     public var gpuVirtualHot: Double
     public var pmuMax: Double
+    public var pmuDieMax: Double?
     public var ssdMax: Double
     public var batteryTemp: Double
     public var skinTemp: Double
@@ -225,6 +226,9 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
             let key = Self.cString(from: &s.key, maxLen: Int(CSMC_MAX_KEY_LEN))
             let rawLabel = Self.cString(from: &s.label, maxLen: Int(CSMC_MAX_LABEL_LEN))
             let isHID = (s.source == CSMC_SOURCE_HID)
+            if isHID && rawLabel.lowercased().contains("tcal") {
+                continue
+            }
             let domain = isHID ? Self.classifyHIDDomain(label: rawLabel) : Self.classifySMCDomain(key: key)
             let friendlyLabel = isHID ? rawLabel : Self.friendlySMCLabel(key: key)
 
@@ -268,7 +272,8 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
             ssdMax: fused.ssdMax,
             batteryTemp: fused.batteryTemp,
             skinTemp: fused.skinTemp,
-            ambientTemp: fused.ambientTemp
+            ambientTemp: fused.ambientTemp,
+            pmuDieMax: fused.pmuDieMax
         )
     }
 
@@ -283,7 +288,8 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
         var gpuVals: [Double] = []
         var tvdgVal: Double?
 
-        var pmuVals: [Double] = []
+        var pmuBoardVals: [Double] = []
+        var pmuDieVals: [Double] = []
         var tpdxVal: Double?
 
         var ssdVals: [Double] = []
@@ -300,10 +306,19 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
             let key = sensor.key
             let celsius = sensor.celsius
             if sensor.source == "hid" {
+                let lowerLabel = sensor.label.lowercased()
+                if lowerLabel.contains("tcal") {
+                    continue
+                }
                 switch sensor.domain {
                 case .cpu: hidCPUVals.append(celsius)
                 case .gpu: gpuVals.append(celsius)
-                case .pmu: pmuVals.append(celsius)
+                case .pmu:
+                    if lowerLabel.contains("tdie") {
+                        pmuDieVals.append(celsius)
+                    } else {
+                        pmuBoardVals.append(celsius)
+                    }
                 case .ssd: ssdVals.append(celsius)
                 case .battery: batteryVals.append(celsius)
                 case .palmRest: skinVals.append(celsius)
@@ -331,9 +346,10 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
                 gpuVals.append(celsius)
             } else if key == "TPDX" {
                 tpdxVal = celsius
-                pmuVals.append(celsius)
+            } else if key.hasPrefix("TPD") {
+                pmuDieVals.append(celsius)
             } else if key.hasPrefix("TP") || key == "TMVR" || key == "TM0P" {
-                pmuVals.append(celsius)
+                pmuBoardVals.append(celsius)
             } else if key == "TH0x" {
                 th0xVal = celsius
                 ssdVals.append(celsius)
@@ -387,8 +403,21 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
         let gpuHot = max(gpuCalMax, gpuVirtualHot)
         let hasGPUTelemetry = !gpuVals.isEmpty || tvdgVal != nil
 
-        let pmuMax = max(tpdxVal ?? 0.0, pmuVals.max() ?? 0.0)
-        let hasPMUTelemetry = tpdxVal != nil || !pmuVals.isEmpty
+        let rawDiePeak: Double? = (tpdxVal != nil || !pmuDieVals.isEmpty)
+            ? max(tpdxVal ?? 0.0, pmuDieVals.max() ?? 0.0)
+            : nil
+        let dieEquiv: Double?
+        if let peak = rawDiePeak {
+            let mean = pmuDieVals.isEmpty ? peak : Self.average(pmuDieVals)
+            // High-current PMIC bare-die MOSFET junctions (TPD0..TPDN) sit 10-16°C above PCB/VRM thermal stress
+            let eqMean = max(min(mean, 42.0), mean - 10.0)
+            let eqPeak = max(min(peak, 42.0), peak - 15.0)
+            dieEquiv = max(eqMean, eqPeak)
+        } else {
+            dieEquiv = nil
+        }
+        let pmuMax = max(pmuBoardVals.max() ?? 0.0, dieEquiv ?? 0.0)
+        let hasPMUTelemetry = !pmuBoardVals.isEmpty || rawDiePeak != nil
 
         let ssdMax = max(th0xVal ?? 0.0, ssdVals.max() ?? 0.0)
         let hasSSDTelemetry = th0xVal != nil || !ssdVals.isEmpty
@@ -418,6 +447,7 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
             gpuAverage: gpuAverage,
             gpuVirtualHot: gpuVirtualHot,
             pmuMax: pmuMax,
+            pmuDieMax: rawDiePeak,
             ssdMax: ssdMax,
             batteryTemp: batteryTemp,
             skinTemp: skinTemp,
@@ -492,7 +522,11 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
         case "TVDC": return "Virtual CPU Die (TVDC)"
         case "TVDP": return "Virtual CPU Pkg (TVDP)"
         case "TVDG": return "Virtual GPU Die (TVDG)"
-        case "TPDX": return "PMU Max Die (TPDX)"
+        case "TPDX": return "PMIC Max Die Tj (TPDX)"
+        case "TMVR": return "SoC/Mem VRM Board (TMVR)"
+        case "TPMP": return "PMU Package Module (TPMP)"
+        case "TPSD": return "Power Supply Diode (TPSD)"
+        case "TPSP": return "Power Supply Proximity (TPSP)"
         case "TH0x": return "SSD Hotspot (TH0x)"
         case "TH0a": return "SSD Controller A (TH0a)"
         case "TH0b": return "SSD Controller B (TH0b)"
@@ -504,7 +538,7 @@ public final class SMCHardwareProvider: HardwareProviding, @unchecked Sendable {
             if key.hasPrefix("Tp") { return "P-Core (\(key))" }
             if key.hasPrefix("Te") { return "E-Core (\(key))" }
             if key.hasPrefix("Tg") || key.hasPrefix("TG") { return "GPU Core (\(key))" }
-            if key.hasPrefix("TPD") { return "PMU Die (\(key))" }
+            if key.hasPrefix("TPD") { return "PMIC Die Tj (\(key))" }
             if key.hasPrefix("TB") { return "Battery (\(key))" }
             if key.hasPrefix("Ts") { return "Palm Rest (\(key))" }
             if key.hasPrefix("TC") || key.hasPrefix("Tc") { return "CPU (\(key))" }

@@ -291,9 +291,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <key>CFBundleShortVersionString</key>
     <string>0.9.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>VaneBuildTag</key>
-    <string>0.9.0-beta.1 (r4)</string>
+    <string>0.9.0-beta.2 (r5)</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Changtian Li (@lilongsky). PolyForm Noncommercial 1.0.0.</string>
     <key>LSMinimumSystemVersion</key>

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import VaneCore
 
 final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
@@ -6,6 +7,7 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
 
     private let pageTitleLabel = NSTextField(labelWithString: "")
     private let pageSubtitleLabel = NSTextField(labelWithString: "")
+    private let sharePopup = NSPopUpButton(frame: .zero, pullsDown: true)
 
     private let profileSelector = NSSegmentedControl()
     private let newProfileBtn = NSButton(title: "+", target: nil, action: nil)
@@ -42,6 +44,7 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
     private var selectedDomain: ThermalDomain = .cpu
     private var lastState: VaneUIState?
     private var lastProfileSelectorSig: String?
+    private var lastShareMenuLang: String?
 
     init(actionHandler: VaneUIActionHandling?) {
         self.actionHandler = actionHandler
@@ -104,6 +107,7 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
         duplicateBtn.title = L10n.text(lang, zh: "复制", en: "Duplicate")
         deleteBtn.title = L10n.text(lang, zh: "删除", en: "Delete")
         resetBtn.title = L10n.text(lang, zh: "重置默认", en: "Reset")
+        rebuildShareMenuIfNeeded(languageCode: lang)
 
         guard !profiles.isEmpty else { return }
         let profile = profiles[selectedProfileIndex]
@@ -205,6 +209,15 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
         headerStack.orientation = .vertical
         headerStack.alignment = .leading
         headerStack.spacing = 2
+
+        sharePopup.bezelStyle = .rounded
+        sharePopup.controlSize = .small
+        sharePopup.setContentHuggingPriority(.required, for: .horizontal)
+
+        let topHeaderRow = NSStackView(views: [headerStack, NSView(), sharePopup])
+        topHeaderRow.orientation = .horizontal
+        topHeaderRow.alignment = .centerY
+        topHeaderRow.spacing = 10
 
         profileSelector.trackingMode = .selectOne
         profileSelector.segmentStyle = .rounded
@@ -334,7 +347,7 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
             paramsRow.bottomAnchor.constraint(equalTo: paramsCard.bottomAnchor, constant: -10)
         ])
 
-        let mainStack = NSStackView(views: [headerStack, profileRow, domainRow, editorCard, paramsCard])
+        let mainStack = NSStackView(views: [topHeaderRow, profileRow, domainRow, editorCard, paramsCard])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
         mainStack.spacing = 10
@@ -346,6 +359,7 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             mainStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
             mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            topHeaderRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             profileRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             domainRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             editorCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -509,5 +523,295 @@ final class CurvesPageVC: NSViewController, NSTextFieldDelegate {
         if let state = actionHandler?.currentUIState() {
             update(state: state)
         }
+    }
+
+    // MARK: - Portable Strategy Share & Import
+
+    private func rebuildShareMenuIfNeeded(languageCode lang: String) {
+        guard lastShareMenuLang != lang else { return }
+        lastShareMenuLang = lang
+
+        let menu = NSMenu()
+        let headerItem = NSMenuItem(title: L10n.text(lang, zh: "分享与导入", en: "Share & Import"), action: nil, keyEquivalent: "")
+        menu.addItem(headerItem)
+
+        func addActionItem(_ title: String, action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+
+        addActionItem(
+            L10n.text(lang, zh: "复制当前档位分享码 (vane1:…)", en: "Copy Current Profile Share Code (vane1:…)"),
+            action: #selector(onCopyProfileShareCode)
+        )
+        addActionItem(
+            L10n.text(lang, zh: "复制完整策略分享码 (含分时段/安全线)", en: "Copy Full Strategy Share Code"),
+            action: #selector(onCopyFullStrategyShareCode)
+        )
+        menu.addItem(.separator())
+        addActionItem(
+            L10n.text(lang, zh: "从剪贴板导入分享码 / JSON…", en: "Import from Clipboard (Code / JSON)…"),
+            action: #selector(onImportFromClipboard)
+        )
+        menu.addItem(.separator())
+        addActionItem(
+            L10n.text(lang, zh: "导出当前档位为文件 (.vaneprofile.json)…", en: "Export Current Profile to File…"),
+            action: #selector(onExportProfileFile)
+        )
+        addActionItem(
+            L10n.text(lang, zh: "导出完整策略包为文件 (.vaneprofile.json)…", en: "Export Full Strategy Pack to File…"),
+            action: #selector(onExportFullStrategyFile)
+        )
+        addActionItem(
+            L10n.text(lang, zh: "从文件导入策略…", en: "Import from File…"),
+            action: #selector(onImportFromFile)
+        )
+
+        sharePopup.menu = menu
+    }
+
+    @objc private func onCopyProfileShareCode() {
+        commitPendingEdits()
+        guard let state = actionHandler?.currentUIState(),
+              selectedProfileIndex < state.config.profiles.count else { return }
+        let lang = state.config.languageCode
+        let profile = state.config.profiles[selectedProfileIndex]
+        let topo = state.config.topologyOverride ?? state.snapshot.hardware.detectedTopology
+        let bundle = StrategyShareCodec.makeSingleProfileBundle(
+            profile: profile,
+            hardware: state.snapshot.hardware,
+            fans: state.snapshot.fans,
+            topology: topo
+        )
+        copyShareCode(bundle: bundle, titleName: L10n.profileName(profile, languageCode: lang), languageCode: lang)
+    }
+
+    @objc private func onCopyFullStrategyShareCode() {
+        commitPendingEdits()
+        guard let state = actionHandler?.currentUIState() else { return }
+        let lang = state.config.languageCode
+        let bundle = StrategyShareCodec.makeFullStrategyBundle(
+            config: state.config,
+            hardware: state.snapshot.hardware,
+            fans: state.snapshot.fans
+        )
+        copyShareCode(
+            bundle: bundle,
+            titleName: L10n.text(lang, zh: "完整温控策略包（\(state.config.profiles.count) 个档位 + 日程 + 安全线）", en: "Full Thermal Strategy (\(state.config.profiles.count) profiles + schedule + safety)"),
+            languageCode: lang
+        )
+    }
+
+    private func copyShareCode(bundle: VaneShareBundle, titleName: String, languageCode lang: String) {
+        do {
+            let code = try StrategyShareCodec.encodeShareCode(bundle)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(code, forType: .string)
+            showAlert(
+                style: .informational,
+                title: L10n.text(lang, zh: "已复制便携分享码", en: "Portable Share Code Copied"),
+                message: L10n.text(
+                    lang,
+                    zh: "已将「\(titleName)」复制为 \(code.count) 字符的 vane1 分享码。\n对方在任意型号 Mac 的 Vane 中选择「从剪贴板导入」或执行 `vanectl import` 即可自动适配转速区间并应用。",
+                    en: "Copied \"\(titleName)\" as a \(code.count)-char vane1 share code.\nAny other Mac running Vane can import it via Share & Import or `vanectl import` with automatic fan RPM scaling."
+                )
+            )
+        } catch {
+            showAlert(
+                style: .warning,
+                title: L10n.text(lang, zh: "生成分享码失败", en: "Share Export Failed"),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    @objc private func onExportProfileFile() {
+        commitPendingEdits()
+        guard let state = actionHandler?.currentUIState(),
+              selectedProfileIndex < state.config.profiles.count else { return }
+        let profile = state.config.profiles[selectedProfileIndex]
+        let topo = state.config.topologyOverride ?? state.snapshot.hardware.detectedTopology
+        let bundle = StrategyShareCodec.makeSingleProfileBundle(
+            profile: profile,
+            hardware: state.snapshot.hardware,
+            fans: state.snapshot.fans,
+            topology: topo
+        )
+        exportBundleToFile(bundle, defaultFilename: "\(profile.id).vaneprofile.json", languageCode: state.config.languageCode)
+    }
+
+    @objc private func onExportFullStrategyFile() {
+        commitPendingEdits()
+        guard let state = actionHandler?.currentUIState() else { return }
+        let bundle = StrategyShareCodec.makeFullStrategyBundle(
+            config: state.config,
+            hardware: state.snapshot.hardware,
+            fans: state.snapshot.fans
+        )
+        exportBundleToFile(bundle, defaultFilename: "vane-strategy.vaneprofile.json", languageCode: state.config.languageCode)
+    }
+
+    private func exportBundleToFile(_ bundle: VaneShareBundle, defaultFilename: String, languageCode lang: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = defaultFilename
+        panel.canCreateDirectories = true
+
+        guard let win = view.window else { return }
+        panel.beginSheetModal(for: win) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let data = try StrategyShareCodec.encodeJSON(bundle)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                self?.showAlert(
+                    style: .warning,
+                    title: L10n.text(lang, zh: "导出失败", en: "Export Failed"),
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    @objc private func onImportFromClipboard() {
+        commitPendingEdits()
+        guard let state = actionHandler?.currentUIState() else { return }
+        let lang = state.config.languageCode
+        guard let raw = NSPasteboard.general.string(forType: .string), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showAlert(
+                style: .warning,
+                title: L10n.text(lang, zh: "剪贴板为空", en: "Clipboard Empty"),
+                message: L10n.text(lang, zh: "请先复制一条以 `vane1:` 开头的 Vane 分享码或策略 JSON。", en: "Copy a `vane1:` Vane share code or strategy JSON first.")
+            )
+            return
+        }
+        do {
+            let bundle = try StrategyShareCodec.decode(raw)
+            handleDecodedImportBundle(bundle, currentState: state)
+        } catch {
+            showAlert(
+                style: .warning,
+                title: L10n.text(lang, zh: "无法识别剪贴板内容", en: "Unrecognized Share Payload"),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    @objc private func onImportFromFile() {
+        commitPendingEdits()
+        guard let state = actionHandler?.currentUIState(), let win = view.window else { return }
+        let lang = state.config.languageCode
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json, .plainText]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+
+        panel.beginSheetModal(for: win) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            do {
+                let data = try Data(contentsOf: url)
+                let bundle = try StrategyShareCodec.decode(data: data)
+                self.handleDecodedImportBundle(bundle, currentState: state)
+            } catch {
+                self.showAlert(
+                    style: .warning,
+                    title: L10n.text(lang, zh: "导入文件失败", en: "File Import Failed"),
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func handleDecodedImportBundle(_ bundle: VaneShareBundle, currentState state: VaneUIState) {
+        let lang = state.config.languageCode
+        var overwriteExisting = false
+
+        if bundle.kind == .singleProfile,
+           let incoming = bundle.profiles.first,
+           state.config.profiles.contains(where: { $0.id == incoming.id }) {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = L10n.text(
+                lang,
+                zh: "发现同名档位「\(incoming.id)」",
+                en: "Profile \"\(incoming.id)\" Already Exists"
+            )
+            alert.informativeText = L10n.text(
+                lang,
+                zh: "请选择将其作为独立新档位追加，或覆盖本机现有同名档位。",
+                en: "Choose whether to add this as a new copy or overwrite the existing local profile."
+            )
+            alert.addButton(withTitle: L10n.text(lang, zh: "作为新档位添加", en: "Add as New"))
+            alert.addButton(withTitle: L10n.text(lang, zh: "覆盖现有档位", en: "Overwrite"))
+            alert.addButton(withTitle: L10n.text(lang, zh: "取消", en: "Cancel"))
+
+            let res = alert.runModal()
+            if res == .alertThirdButtonReturn {
+                return
+            }
+            overwriteExisting = (res == .alertSecondButtonReturn)
+        } else if bundle.kind == .fullStrategy {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            let sourceLabel = bundle.sourceModelIdentifier ?? bundle.sourceTopology.displayNameEN
+            alert.messageText = L10n.text(lang, zh: "导入完整策略包？", en: "Import Full Strategy Pack?")
+            alert.informativeText = L10n.text(
+                lang,
+                zh: "来源机型：\(sourceLabel)（\(bundle.profiles.count) 个档位 · \(bundle.schedules?.count ?? 0) 条分时段规则）。导入将替换当前档位曲线与排程，并自动按本机风扇转速范围缩放。",
+                en: "Source: \(sourceLabel) (\(bundle.profiles.count) profiles · \(bundle.schedules?.count ?? 0) schedule rules). Importing replaces current profiles & schedules and automatically scales RPM bounds for this Mac."
+            )
+            alert.addButton(withTitle: L10n.text(lang, zh: "确认导入", en: "Import Strategy"))
+            alert.addButton(withTitle: L10n.text(lang, zh: "取消", en: "Cancel"))
+            if alert.runModal() != .alertFirstButtonReturn {
+                return
+            }
+        }
+
+        do {
+            let applied = try StrategyShareCodec.apply(
+                bundle,
+                to: state.config,
+                targetHardware: state.snapshot.hardware,
+                targetFans: state.snapshot.fans,
+                adaptToHardware: true,
+                overwriteExistingProfile: overwriteExisting
+            )
+            actionHandler?.applyConfig(applied.config)
+            if let firstID = applied.importedProfileIDs.first,
+               let newIdx = applied.config.profiles.firstIndex(where: { $0.id == firstID }) {
+                selectedProfileIndex = newIdx
+            }
+            if let latest = actionHandler?.currentUIState() {
+                update(state: latest)
+            }
+            let adaptNote = applied.adaptedBounds
+                ? L10n.text(lang, zh: "\n已自动按本机风扇转速区间重映射曲线。", en: "\nRPM curves were automatically scaled to match this Mac's fan bounds.")
+                : ""
+            showAlert(
+                style: .informational,
+                title: L10n.text(lang, zh: "导入成功", en: "Import Complete"),
+                message: L10n.text(
+                    lang,
+                    zh: "已导入档位：\(applied.importedProfileIDs.joined(separator: ", "))\(adaptNote)",
+                    en: "Imported profile(s): \(applied.importedProfileIDs.joined(separator: ", "))\(adaptNote)"
+                )
+            )
+        } catch {
+            showAlert(
+                style: .warning,
+                title: L10n.text(lang, zh: "导入失败", en: "Import Failed"),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func showAlert(style: NSAlert.Style, title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
     }
 }

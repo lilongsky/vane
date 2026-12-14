@@ -426,7 +426,7 @@ final class SettingsPageVC: NSViewController, NSTextFieldDelegate {
         if let v = Double(cpuFullField.stringValue) { state.config.safety.cpuFullC = min(110, max(state.config.safety.cpuStartC + 2, v)) }
         if let v = Double(gpuStartField.stringValue) { state.config.safety.gpuStartC = min(105, max(65, v)) }
         if let v = Double(gpuFullField.stringValue) { state.config.safety.gpuFullC = min(110, max(state.config.safety.gpuStartC + 2, v)) }
-        if let v = Double(pmuStartField.stringValue) { state.config.safety.pmuStartC = min(100, max(55, v)) }
+        if let v = Double(pmuStartField.stringValue) { state.config.safety.pmuStartC = min(115, max(60, v)) }
         if let v = Double(batteryMaxField.stringValue) { state.config.safety.batteryMaxC = min(55, max(30, v)) }
         if let v = Double(skinMaxField.stringValue) { state.config.safety.skinMaxC = min(65, max(32, v)) }
         if let v = Double(hystField.stringValue) { state.config.safety.hysteresisC = min(15, max(1.0, v)) }

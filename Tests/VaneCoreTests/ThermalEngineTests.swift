@@ -376,9 +376,9 @@ struct ThermalEngineTests {
         #expect(engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(1), cpuHot: 50, gpuHot: 80.0), config: config).safetyActive)
         #expect(!engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(2), cpuHot: 50, gpuHot: 78.9), config: config).safetyActive)
 
-        #expect(engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(3), cpuHot: 50, gpuHot: 50, pmuMax: 78.0), config: config).safetyActive)
-        #expect(engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(4), cpuHot: 50, gpuHot: 50, pmuMax: 74.0), config: config).safetyActive)
-        #expect(!engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(5), cpuHot: 50, gpuHot: 50, pmuMax: 72.9), config: config).safetyActive)
+        #expect(engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(3), cpuHot: 50, gpuHot: 50, pmuMax: 90.0), config: config).safetyActive)
+        #expect(engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(4), cpuHot: 50, gpuHot: 50, pmuMax: 86.0), config: config).safetyActive)
+        #expect(!engine.evaluate(snapshot: makeSnapshot(at: t0.addingTimeInterval(5), cpuHot: 50, gpuHot: 50, pmuMax: 84.9), config: config).safetyActive)
     }
 
     // 8. Laptop battery & skin safety override
@@ -1593,5 +1593,171 @@ struct ThermalEngineTests {
         _ = runner.performTick()
         #expect(helper.writtenCommands.count >= writesBeforeSuspend + 3)
         #expect(Set(helper.writtenCommands.dropFirst(writesBeforeSuspend).map(\.fanIndex)) == Set([0, 1, 2]))
+    }
+
+    // 49. PMIC Bare-Die Tj calibration: 82.3C TPD0 under normal load does NOT false-trigger safety override, while 106C extreme Tj DOES
+    @Test func pmicDieJunctionCalibrationPreventsFalseSafetyLatchAndProtectsExtremeLoad() {
+        let sensors: [SensorReading] = [
+            SensorReading(key: "Tp0g", label: "P-Core", domain: .cpu, celsius: 77.6),
+            SensorReading(key: "Tg1a", label: "GPU Core", domain: .gpu, celsius: 56.5),
+            SensorReading(key: "TMVR", label: "VRM Board", domain: .pmu, celsius: 51.2),
+            SensorReading(key: "TPMP", label: "PMU Module", domain: .pmu, celsius: 61.5),
+            SensorReading(key: "TPD0", label: "PMIC Die 0", domain: .pmu, celsius: 82.34),
+            SensorReading(key: "TPD1", label: "PMIC Die 1", domain: .pmu, celsius: 71.0),
+            SensorReading(key: "TPD2", label: "PMIC Die 2", domain: .pmu, celsius: 70.4),
+            SensorReading(key: "TPD7", label: "PMIC Die 7", domain: .pmu, celsius: 77.3),
+            SensorReading(key: "TPDX", label: "PMIC Max Die", domain: .pmu, celsius: 82.34)
+        ]
+        let fused = SMCHardwareProvider.fuseDomainMetrics(sensors: sensors)
+        #expect(fused.hasPMUTelemetry)
+        #expect(abs((fused.pmuDieMax ?? 0) - 82.34) < 0.01)
+        #expect(fused.pmuMax >= 64.0 && fused.pmuMax <= 68.5)
+
+        let hw = makeHardware(topology: .compactSingleFanDesktop)
+        let fans = [FanReading(index: 0, label: "System Fan", minRPM: 1000, maxRPM: 4900, actualRPM: 1500, targetRPM: 1500, mode: .manual, supportsZeroRPM: false)]
+        let normalSnap = ThermalSnapshot(
+            timestamp: makeDate(hour: 22, minute: 30),
+            monotonicUptimeSec: 100,
+            hardware: hw,
+            powerSource: .ac,
+            lowPowerMode: false,
+            smcConnected: true,
+            fans: fans,
+            sensors: sensors,
+            hasCPUTelemetry: fused.hasCPUTelemetry,
+            hasGPUTelemetry: fused.hasGPUTelemetry,
+            hasPMUTelemetry: fused.hasPMUTelemetry,
+            hasSSDTelemetry: false,
+            hasBatteryTelemetry: false,
+            hasSkinTelemetry: false,
+            hasAmbientTelemetry: false,
+            cpuHot: fused.cpuHot,
+            cpuAverage: fused.cpuAverage,
+            cpuEfficiencyMax: fused.cpuEfficiencyMax,
+            cpuVirtualHot: fused.cpuVirtualHot,
+            gpuHot: fused.gpuHot,
+            gpuAverage: fused.gpuAverage,
+            gpuVirtualHot: fused.gpuVirtualHot,
+            pmuMax: fused.pmuMax,
+            ssdMax: 0,
+            batteryTemp: 0,
+            skinTemp: 35,
+            ambientTemp: 22,
+            pmuDieMax: fused.pmuDieMax
+        )
+        let engine = ThermalEngine()
+        let config = TopologyProfiles.defaultConfig(for: hw, fans: fans)
+        let dec = engine.evaluate(snapshot: normalSnap, config: config)
+        #expect(!dec.safetyActive)
+        #expect(dec.primaryDriver == "cpu")
+        #expect(dec.perFanTargetRPM[0] < 2800)
+
+        // Extreme PMIC junction fault (TPD0 = 106C -> equiv 91C >= pmuStartC 90C) must trigger safety!
+        let extremeSensors = sensors.filter { $0.key != "TPD0" && $0.key != "TPDX" } + [
+            SensorReading(key: "TPD0", label: "PMIC Die 0", domain: .pmu, celsius: 106.0),
+            SensorReading(key: "TPDX", label: "PMIC Max Die", domain: .pmu, celsius: 106.0)
+        ]
+        let extremeFused = SMCHardwareProvider.fuseDomainMetrics(sensors: extremeSensors)
+        #expect(extremeFused.pmuMax >= 90.0)
+        let extremeSnap = makeSnapshot(at: makeDate(hour: 22, minute: 31), topology: .compactSingleFanDesktop, fans: fans, cpuHot: 60, gpuHot: 52, pmuMax: extremeFused.pmuMax)
+        let extremeDec = engine.evaluate(snapshot: extremeSnap, config: config)
+        #expect(extremeDec.safetyActive)
+        #expect(extremeDec.primaryDriver == "safety")
+    }
+
+    // 50. HID tcal static calibration channels are excluded and v1 config migrates PMU defaults to v2
+    @Test func hidTcalFilteredAndSchemaV1ConfigMigratesPmuToV2() {
+        let hidSensors: [SensorReading] = [
+            SensorReading(key: "HID01", label: "PMU tcal", domain: .pmu, celsius: 51.82, source: "hid"),
+            SensorReading(key: "HID02", label: "PMU2 tcal", domain: .pmu, celsius: 51.82, source: "hid"),
+            SensorReading(key: "HID03", label: "PMU tdev3", domain: .pmu, celsius: 47.82, source: "hid"),
+            SensorReading(key: "HID04", label: "PMU tdie0", domain: .pmu, celsius: 76.21, source: "hid"),
+            SensorReading(key: "Tp01", label: "P-Core", domain: .cpu, celsius: 45.0, source: "smc")
+        ]
+        let fused = SMCHardwareProvider.fuseDomainMetrics(sensors: hidSensors)
+        #expect(abs((fused.pmuDieMax ?? 0) - 76.21) < 0.01)
+        #expect(fused.pmuMax >= 61.0 && fused.pmuMax <= 67.0)
+
+        let hw = makeHardware(topology: .compactSingleFanDesktop)
+        var v1 = TopologyProfiles.defaultConfig(for: hw)
+        v1.schemaVersion = 1
+        v1.safety.pmuStartC = 78
+        if !v1.profiles.isEmpty {
+            v1.profiles[0].pmuCurve = ThermalCurve(points: [
+                CurvePoint(tempC: 42, rpm: 1000),
+                CurvePoint(tempC: 76, rpm: 3800),
+                CurvePoint(tempC: 82, rpm: 4900)
+            ])
+            v1.profiles[0].cpuCurve = ThermalCurve(points: [
+                CurvePoint(tempC: 45, rpm: 1111),
+                CurvePoint(tempC: 90, rpm: 4888)
+            ])
+            var custom = v1.profiles[0]
+            custom.id = "user_custom"
+            custom.pmuCurve = ThermalCurve(points: [
+                CurvePoint(tempC: 45, rpm: 1200),
+                CurvePoint(tempC: 80, rpm: 4500)
+            ])
+            v1.profiles.append(custom)
+        }
+
+        let migrated = TopologyProfiles.sanitizedConfig(v1, fallbackTopology: .compactSingleFanDesktop)
+        #expect(migrated.schemaVersion == VaneConfig.currentSchemaVersion)
+        #expect(migrated.safety.pmuStartC == 90)
+        #expect((migrated.profiles.first?.pmuCurve.points.last?.tempC ?? 0) >= 90)
+        // User-edited cpuCurve & custom profile must stay intact!
+        #expect(migrated.profiles.first?.cpuCurve.points.first?.rpm == 1111)
+        #expect(migrated.profiles.last?.id == "user_custom")
+        #expect(migrated.profiles.last?.pmuCurve.points.last?.tempC == 80)
+    }
+
+    // 51. Portable Strategy Share Codec round-trips vane1: codes, extracts from text, adapts across fan bounds, and rejects invalid inputs
+    @Test func portableStrategyShareCodecRoundTripAndHardwareAdaptation() throws {
+        let miniHW = makeHardware(topology: .compactSingleFanDesktop, fanCount: 1)
+        let miniFans = [FanReading(index: 0, label: "System Fan", minRPM: 1000, maxRPM: 4900, actualRPM: 1200, targetRPM: 1200, mode: .manual, supportsZeroRPM: false)]
+        let miniConfig = TopologyProfiles.defaultConfig(for: miniHW, fans: miniFans)
+
+        // Single profile share code round-trip + chat wrapper extraction
+        let fullBundle = StrategyShareCodec.makeFullStrategyBundle(config: miniConfig, hardware: miniHW, fans: miniFans)
+        let code = try StrategyShareCodec.encodeShareCode(fullBundle)
+        #expect(code.hasPrefix("vane1:"))
+        #expect(code.count < 2500)
+
+        let wrappedText = "试试我的 Mac mini 安静温控策略：\n`\(code)`\n直接复制整段导入就行！"
+        let decoded = try StrategyShareCodec.decode(wrappedText)
+        #expect(decoded.kind == .fullStrategy)
+        #expect(decoded.profiles.count == miniConfig.profiles.count)
+        #expect(decoded.schedules?.count == miniConfig.schedules.count)
+
+        // Adapt Mac mini (1000..4900 RPM) -> MacBook Pro Zero-RPM (0 / 1800..6200 RPM)
+        let mbpHW = makeHardware(topology: .singleFanLaptop, fanCount: 1, isLaptop: true)
+        let mbpFans = [FanReading(index: 0, label: "Fan", minRPM: 0, maxRPM: 6200, actualRPM: 0, targetRPM: 0, mode: .manual, supportsZeroRPM: true, minRunningRPM: 1800)]
+        var mbpLocal = TopologyProfiles.defaultConfig(for: mbpHW, fans: mbpFans)
+        mbpLocal.languageCode = "en"
+        mbpLocal.launchAtLogin = true
+        mbpLocal.menuBarStyle = .iconOnly
+
+        let appliedFull = try StrategyShareCodec.apply(decoded, to: mbpLocal, targetHardware: mbpHW, targetFans: mbpFans, adaptToHardware: true)
+        #expect(appliedFull.adaptedBounds)
+        #expect(appliedFull.config.languageCode == "en")
+        #expect(appliedFull.config.launchAtLogin == true)
+        #expect(appliedFull.config.menuBarStyle == .iconOnly)
+        let adaptedDay = appliedFull.config.profiles.first(where: { $0.id == "day_balanced" })!
+        #expect(abs(adaptedDay.maxRPM - 6200) <= 5)
+        #expect(abs((adaptedDay.cpuCurve.points.last?.rpm ?? 0) - 6200) <= 5)
+        #expect((adaptedDay.cpuCurve.points.first?.rpm ?? 0) >= 1800)
+
+        // Single profile collision handling (add as new vs overwrite) + JSON roundtrip
+        let singleBundle = StrategyShareCodec.makeSingleProfileBundle(profile: miniConfig.profiles[0], hardware: miniHW, fans: miniFans, topology: .compactSingleFanDesktop)
+        let singleJSON = try StrategyShareCodec.encodeJSON(singleBundle)
+        let decodedJSON = try StrategyShareCodec.decode(data: singleJSON)
+        let addedCopy = try StrategyShareCodec.apply(decodedJSON, to: miniConfig, targetHardware: miniHW, targetFans: miniFans, overwriteExistingProfile: false)
+        #expect(addedCopy.config.profiles.count == miniConfig.profiles.count + 1)
+        #expect(addedCopy.importedProfileIDs[0] == "day_balanced_shared")
+
+        // Corrupt codes must fail cleanly
+        #expect(throws: VaneShareError.self) {
+            _ = try StrategyShareCodec.decode("vane1:!!!not-valid-zlib!!!")
+        }
     }
 }

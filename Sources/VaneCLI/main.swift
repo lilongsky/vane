@@ -37,8 +37,17 @@ func printUsage() {
       vanectl resume
       vanectl auto
       vanectl schedule
+      vanectl export [--profile <id>] [--code] [--output <file>]
+      vanectl import <file-or-code-or--> [--no-adapt] [--replace]
       vanectl benchmark
     """)
+}
+
+func formatPMUSummary(_ snap: ThermalSnapshot) -> String {
+    if let die = snap.pmuDieMax, die > snap.pmuMax + 1.0 {
+        return String(format: "%.1f°C (die %.1f°C)", snap.pmuMax, die)
+    }
+    return String(format: "%.1f°C", snap.pmuMax)
 }
 
 func runCLI() throws {
@@ -66,11 +75,11 @@ func runCLI() throws {
             print("Profile:    \(live.decision.activeProfileNameEN) (\(live.decision.activeProfileID)) [\(live.decision.reason)]")
             print("Driver:     \(live.decision.primaryDriver) · Safety=\(live.decision.safetyActive ? "ACTIVE" : "OK")")
             print(String(
-                format: "Temps:      CPU=%.1f°C (eff %.1f°C) | GPU=%.1f°C | PMU=%.1f°C | SSD=%.1f°C | Ambient=%.1f°C",
+                format: "Temps:      CPU=%.1f°C (eff %.1f°C) | GPU=%.1f°C | PMU=%@ | SSD=%.1f°C | Ambient=%.1f°C",
                 live.snapshot.cpuHot,
                 live.decision.effectiveCPUC,
                 live.snapshot.gpuHot,
-                live.snapshot.pmuMax,
+                formatPMUSummary(live.snapshot) as NSString,
                 live.snapshot.ssdMax,
                 live.snapshot.ambientTemp
             ))
@@ -114,8 +123,8 @@ func runCLI() throws {
         print("Topology:   \(dec.topology.displayNameEN)")
         print("Profile:    \(dec.activeProfileNameEN) (\(dec.activeProfileID)) [\(dec.reason)]")
         print(String(
-            format: "Temps:      CPU=%.1f°C | GPU=%.1f°C | PMU=%.1f°C | SSD=%.1f°C | Ambient=%.1f°C",
-            snap.cpuHot, snap.gpuHot, snap.pmuMax, snap.ssdMax, snap.ambientTemp
+            format: "Temps:      CPU=%.1f°C | GPU=%.1f°C | PMU=%@ | SSD=%.1f°C | Ambient=%.1f°C",
+            snap.cpuHot, snap.gpuHot, formatPMUSummary(snap) as NSString, snap.ssdMax, snap.ambientTemp
         ))
         for fan in snap.fans {
             print(String(
@@ -297,6 +306,133 @@ func runCLI() throws {
            let sz = attrs[.size] as? UInt64 {
             print(String(format: "Helper Binary:   %.1f KB (%llu bytes)", Double(sz) / 1024.0, sz))
         }
+
+    case "export":
+        var profileID: String?
+        var asCode = false
+        var outputPath: String?
+        let rest = Array(args.dropFirst())
+        var idx = 0
+        while idx < rest.count {
+            let tok = rest[idx]
+            if tok == "--code" {
+                asCode = true
+                idx += 1
+            } else if tok == "--profile" {
+                guard idx + 1 < rest.count else {
+                    throw CLIError(description: "Missing profile id after --profile")
+                }
+                profileID = rest[idx + 1]
+                idx += 2
+            } else if tok == "--output" || tok == "-o" {
+                guard idx + 1 < rest.count else {
+                    throw CLIError(description: "Missing file path after \(tok)")
+                }
+                outputPath = rest[idx + 1]
+                idx += 2
+            } else {
+                throw CLIError(description: "Unknown option '\(tok)' for export")
+            }
+        }
+
+        let hw = SMCHardwareProvider()
+        let snap = hw.sampleSnapshot()
+        let cfg = store.loadConfig(fallbackHardware: snap.hardware, fans: snap.fans, saveIfMissing: false)
+        let topo = cfg.topologyOverride ?? snap.hardware.detectedTopology
+
+        let bundle: VaneShareBundle
+        if let profileID {
+            guard let target = cfg.profiles.first(where: { $0.id == profileID }) else {
+                throw CLIError(description: "Profile '\(profileID)' not found.")
+            }
+            bundle = StrategyShareCodec.makeSingleProfileBundle(
+                profile: target,
+                hardware: snap.hardware,
+                fans: snap.fans,
+                topology: topo
+            )
+        } else {
+            bundle = StrategyShareCodec.makeFullStrategyBundle(
+                config: cfg,
+                hardware: snap.hardware,
+                fans: snap.fans
+            )
+        }
+
+        let outputString: String
+        if asCode {
+            outputString = try StrategyShareCodec.encodeShareCode(bundle)
+        } else {
+            let jsonData = try StrategyShareCodec.encodeJSON(bundle)
+            guard let s = String(data: jsonData, encoding: .utf8) else {
+                throw CLIError(description: "Failed to encode UTF-8 JSON.")
+            }
+            outputString = s
+        }
+
+        if let outputPath {
+            let url = URL(fileURLWithPath: outputPath)
+            try outputString.write(to: url, atomically: true, encoding: .utf8)
+            print("Exported \(bundle.kind.rawValue) to \(url.path)")
+        } else {
+            print(outputString)
+        }
+
+    case "import":
+        var noAdapt = false
+        var replace = false
+        var sourceArg: String?
+        for tok in args.dropFirst() {
+            if tok == "--no-adapt" {
+                noAdapt = true
+            } else if tok == "--replace" {
+                replace = true
+            } else if tok == "-" || !tok.hasPrefix("-") {
+                if sourceArg == nil {
+                    sourceArg = tok
+                } else {
+                    throw CLIError(description: "Unexpected argument '\(tok)'")
+                }
+            } else {
+                throw CLIError(description: "Unknown option '\(tok)' for import")
+            }
+        }
+        guard let sourceArg else {
+            throw CLIError(description: "Usage: vanectl import <file-or-code-or--> [--no-adapt] [--replace]")
+        }
+
+        let bundle: VaneShareBundle
+        if sourceArg == "-" {
+            let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+            bundle = try StrategyShareCodec.decode(data: stdinData)
+        } else if sourceArg.lowercased().hasPrefix("vane1:") {
+            bundle = try StrategyShareCodec.decode(sourceArg)
+        } else {
+            let fileURL = URL(fileURLWithPath: sourceArg)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                let data = try Data(contentsOf: fileURL)
+                bundle = try StrategyShareCodec.decode(data: data)
+            } else {
+                bundle = try StrategyShareCodec.decode(sourceArg)
+            }
+        }
+
+        let hw = SMCHardwareProvider()
+        let snap = hw.sampleSnapshot()
+        let currentCfg = store.loadConfig(fallbackHardware: snap.hardware, fans: snap.fans, saveIfMissing: false)
+        let applied = try StrategyShareCodec.apply(
+            bundle,
+            to: currentCfg,
+            targetHardware: snap.hardware,
+            targetFans: snap.fans,
+            adaptToHardware: !noAdapt,
+            overwriteExistingProfile: replace
+        )
+        try store.saveConfig(applied.config, notify: true)
+        let reloadReply = VaneIPCClient.send(.reloadConfig, socketURL: store.socketURL)
+        let adaptLabel = applied.adaptedBounds ? "yes" : "no"
+        let liveLabel = reloadReply ?? "saved offline (Vane.app not running)"
+        print("Imported \(bundle.kind.rawValue): profiles=[\(applied.importedProfileIDs.joined(separator: ", "))], adaptedBounds=\(adaptLabel), daemon=\(liveLabel)")
 
     default:
         throw CLIError(description: "Unknown command '\(cmd)'. Run 'vanectl help' for usage.")

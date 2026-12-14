@@ -199,6 +199,7 @@ public struct ThermalSnapshot: Codable, Equatable, Sendable {
     public var gpuAverage: Double
     public var gpuVirtualHot: Double
     public var pmuMax: Double
+    public var pmuDieMax: Double?
     public var ssdMax: Double
     public var batteryTemp: Double
     public var skinTemp: Double
@@ -231,7 +232,8 @@ public struct ThermalSnapshot: Codable, Equatable, Sendable {
         ssdMax: Double,
         batteryTemp: Double,
         skinTemp: Double,
-        ambientTemp: Double
+        ambientTemp: Double,
+        pmuDieMax: Double? = nil
     ) {
         self.timestamp = timestamp
         self.monotonicUptimeSec = monotonicUptimeSec
@@ -256,6 +258,7 @@ public struct ThermalSnapshot: Codable, Equatable, Sendable {
         self.gpuAverage = gpuAverage
         self.gpuVirtualHot = gpuVirtualHot
         self.pmuMax = pmuMax
+        self.pmuDieMax = pmuDieMax
         self.ssdMax = ssdMax
         self.batteryTemp = batteryTemp
         self.skinTemp = skinTemp
@@ -385,7 +388,7 @@ public struct SafetyConfig: Codable, Equatable, Sendable {
         cpuFullC: Double = 96,
         gpuStartC: Double = 84,
         gpuFullC: Double = 92,
-        pmuStartC: Double = 78,
+        pmuStartC: Double = 90,
         batteryMaxC: Double = 39,
         skinMaxC: Double = 46,
         hysteresisC: Double = 5.0
@@ -414,6 +417,8 @@ public enum MenuBarDisplayStyle: String, Codable, CaseIterable, Sendable {
 }
 
 public struct VaneConfig: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion: Int = 2
+
     public var schemaVersion: Int
     public var enabled: Bool
     public var controlMode: ControlModeSetting
@@ -435,7 +440,7 @@ public struct VaneConfig: Codable, Equatable, Sendable {
     public var schedules: [ScheduleRule]
 
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = VaneConfig.currentSchemaVersion,
         enabled: Bool = true,
         controlMode: ControlModeSetting = .smartSchedule,
         fixedProfileID: String = "day_balanced",

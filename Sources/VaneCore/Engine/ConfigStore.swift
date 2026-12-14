@@ -158,11 +158,15 @@ public final class ConfigStore: @unchecked Sendable {
             let data = try Data(contentsOf: url)
             let decoder = makeDecoder()
             let decoded = try decoder.decode(VaneConfig.self, from: data)
-            return TopologyProfiles.sanitizedConfig(
+            let sanitized = TopologyProfiles.sanitizedConfig(
                 decoded,
                 fallbackTopology: fallbackHardware.detectedTopology,
                 fans: fans
             )
+            if saveIfMissing && decoded.schemaVersion < sanitized.schemaVersion {
+                try? saveConfig(sanitized, notify: false)
+            }
+            return sanitized
         } catch {
             return defaults
         }

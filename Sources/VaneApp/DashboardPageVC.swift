@@ -132,7 +132,16 @@ final class DashboardPageVC: NSViewController {
             (
                 L10n.text(lang, zh: "PMU 供电", en: "PMU VRM"),
                 snap.pmuMax,
-                L10n.text(lang, zh: "电源管理峰值", en: "Power Delivery Peak")
+                {
+                    if let die = snap.pmuDieMax, die > snap.pmuMax + 1.0 {
+                        return L10n.text(
+                            lang,
+                            zh: String(format: "供电等效 · 裸片 %.0f°C", die),
+                            en: String(format: "VRM Equiv · Die %.0f°C", die)
+                        )
+                    }
+                    return L10n.text(lang, zh: "电源管理峰值", en: "Power Delivery Peak")
+                }()
             ),
             (
                 L10n.text(lang, zh: "SSD 闪存", en: "SSD NAND"),

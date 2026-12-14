@@ -149,10 +149,19 @@ public enum TopologyProfiles {
         s.cpuFullC = clampFinite(s.cpuFullC, min: s.cpuStartC + 1, max: 110, fallback: max(s.cpuStartC + 1, defaults.safety.cpuFullC))
         s.gpuStartC = clampFinite(s.gpuStartC, min: 60, max: 105, fallback: defaults.safety.gpuStartC)
         s.gpuFullC = clampFinite(s.gpuFullC, min: s.gpuStartC + 1, max: 110, fallback: max(s.gpuStartC + 1, defaults.safety.gpuFullC))
-        s.pmuStartC = clampFinite(s.pmuStartC, min: 55, max: 100, fallback: defaults.safety.pmuStartC)
+        s.pmuStartC = clampFinite(s.pmuStartC, min: 60, max: 115, fallback: defaults.safety.pmuStartC)
         s.batteryMaxC = clampFinite(s.batteryMaxC, min: 32, max: 50, fallback: defaults.safety.batteryMaxC)
         s.skinMaxC = clampFinite(s.skinMaxC, min: 35, max: 60, fallback: defaults.safety.skinMaxC)
         out.safety = s
+
+        let needsSchemaV2Migration = config.schemaVersion < 2
+        if needsSchemaV2Migration {
+            out.schemaVersion = VaneConfig.currentSchemaVersion
+            if s.pmuStartC <= 80.5 {
+                out.safety.pmuStartC = defaults.safety.pmuStartC
+            }
+        }
+        let defaultsByID = Dictionary(uniqueKeysWithValues: defaults.profiles.map { ($0.id, $0) })
 
         let rawProfiles = config.profiles.isEmpty ? defaults.profiles : config.profiles
         out.profiles = rawProfiles.map { p in
@@ -170,7 +179,15 @@ public enum TopologyProfiles {
             copy.derivativeMaxBoostC = clampFinite(p.derivativeMaxBoostC, min: 0, max: 25, fallback: fallbackProfile.derivativeMaxBoostC)
             copy.cpuCurve = sanitizeCurve(p.cpuCurve, fallback: fallbackProfile.cpuCurve)
             copy.gpuCurve = sanitizeCurve(p.gpuCurve, fallback: fallbackProfile.gpuCurve)
-            copy.pmuCurve = sanitizeCurve(p.pmuCurve, fallback: fallbackProfile.pmuCurve)
+            if needsSchemaV2Migration,
+               let defaultMatch = defaultsByID[p.id],
+               (p.pmuCurve.points.last?.tempC ?? 0) <= 82.5 {
+                copy.pmuCurve = effTopology == .fanlessPassive || copy.maxRPM <= 0
+                    ? defaultMatch.pmuCurve
+                    : defaultMatch.pmuCurve.clamped(minRPM: copy.minRPM, maxRPM: copy.maxRPM)
+            } else {
+                copy.pmuCurve = sanitizeCurve(p.pmuCurve, fallback: fallbackProfile.pmuCurve)
+            }
             copy.ssdCurve = sanitizeCurve(p.ssdCurve, fallback: fallbackProfile.ssdCurve)
             return copy
         }
@@ -218,7 +235,7 @@ public enum TopologyProfiles {
         let defaultID = profiles.first?.id ?? "day_balanced"
 
         return VaneConfig(
-            schemaVersion: 1,
+            schemaVersion: VaneConfig.currentSchemaVersion,
             enabled: true,
             controlMode: topology == .fanlessPassive ? .appleAutomatic : .smartSchedule,
             fixedProfileID: defaultID,
@@ -245,28 +262,28 @@ public enum TopologyProfiles {
             return SafetyConfig(
                 cpuStartC: 90, cpuFullC: 100,
                 gpuStartC: 86, gpuFullC: 96,
-                pmuStartC: 80,
+                pmuStartC: 92,
                 batteryMaxC: 39, skinMaxC: 45, hysteresisC: 5.0
             )
         case .compactSingleFanDesktop:
             return SafetyConfig(
                 cpuStartC: 88, cpuFullC: 96,
                 gpuStartC: 84, gpuFullC: 92,
-                pmuStartC: 78,
+                pmuStartC: 90,
                 batteryMaxC: 45, skinMaxC: 50, hysteresisC: 5.0
             )
         case .singleFanLaptop, .dualFanAsymmetricLaptop:
             return SafetyConfig(
                 cpuStartC: 88, cpuFullC: 96,
                 gpuStartC: 84, gpuFullC: 92,
-                pmuStartC: 76,
+                pmuStartC: 88,
                 batteryMaxC: 38, skinMaxC: 44, hysteresisC: 5.0
             )
         case .multiFanWorkstation:
             return SafetyConfig(
                 cpuStartC: 86, cpuFullC: 95,
                 gpuStartC: 82, gpuFullC: 90,
-                pmuStartC: 76,
+                pmuStartC: 88,
                 batteryMaxC: 45, skinMaxC: 48, hysteresisC: 5.0
             )
         }
@@ -459,7 +476,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 10,
             cpuCurve: makeCurve([(40, 0.00), (54, 0.05), (65, 0.22), (75, 0.50), (85, 0.82), (92, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             gpuCurve: makeCurve([(38, 0.00), (52, 0.05), (64, 0.24), (74, 0.54), (84, 0.88), (90, 1.00)], minRPM: hwMin, maxRPM: hwMax),
-            pmuCurve: makeCurve([(42, 0.00), (56, 0.08), (68, 0.35), (76, 0.72), (82, 1.00)], minRPM: hwMin, maxRPM: hwMax),
+            pmuCurve: makeCurve([(48, 0.00), (64, 0.08), (75, 0.32), (84, 0.70), (92, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             ssdCurve: makeCurve([(38, 0.00), (50, 0.08), (60, 0.32), (70, 0.70), (78, 1.00)], minRPM: hwMin, maxRPM: hwMax)
         )
 
@@ -480,7 +497,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 8,
             cpuCurve: makeCurve([(42, 0.00), (58, 0.06), (68, 0.28), (78, 0.62), (86, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             gpuCurve: makeCurve([(40, 0.00), (56, 0.06), (66, 0.30), (76, 0.65), (84, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
-            pmuCurve: makeCurve([(44, 0.00), (60, 0.12), (70, 0.48), (78, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
+            pmuCurve: makeCurve([(50, 0.00), (68, 0.10), (78, 0.45), (88, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             ssdCurve: makeCurve([(40, 0.00), (54, 0.12), (64, 0.45), (74, 1.00)], minRPM: hwMin, maxRPM: eveningMax)
         )
 
@@ -501,7 +518,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 6,
             cpuCurve: makeCurve([(45, 0.00), (62, 0.08), (72, 0.35), (82, 0.78), (88, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             gpuCurve: makeCurve([(42, 0.00), (60, 0.08), (70, 0.38), (80, 0.80), (86, 1.00)], minRPM: hwMin, maxRPM: nightMax),
-            pmuCurve: makeCurve([(46, 0.00), (62, 0.15), (72, 0.55), (78, 1.00)], minRPM: hwMin, maxRPM: nightMax),
+            pmuCurve: makeCurve([(52, 0.00), (70, 0.12), (80, 0.52), (90, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             ssdCurve: makeCurve([(42, 0.00), (56, 0.15), (66, 0.55), (74, 1.00)], minRPM: hwMin, maxRPM: nightMax)
         )
 
@@ -522,7 +539,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 12,
             cpuCurve: makeCurve([(36, 0.00), (48, 0.14), (60, 0.38), (72, 0.68), (82, 0.94), (88, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             gpuCurve: makeCurve([(35, 0.00), (46, 0.16), (58, 0.40), (70, 0.72), (80, 0.95), (86, 1.00)], minRPM: perfMin, maxRPM: hwMax),
-            pmuCurve: makeCurve([(38, 0.00), (52, 0.18), (64, 0.48), (74, 0.85), (80, 1.00)], minRPM: perfMin, maxRPM: hwMax),
+            pmuCurve: makeCurve([(44, 0.00), (58, 0.16), (70, 0.46), (82, 0.84), (90, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             ssdCurve: makeCurve([(36, 0.00), (48, 0.18), (58, 0.48), (68, 0.85), (76, 1.00)], minRPM: perfMin, maxRPM: hwMax)
         )
 
@@ -554,7 +571,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 10,
             cpuCurve: makeZeroRPMCurve([(40, nil), (53, nil), (56, 0.05), (68, 0.32), (78, 0.65), (88, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             gpuCurve: makeZeroRPMCurve([(38, nil), (52, nil), (55, 0.05), (67, 0.35), (77, 0.70), (86, 1.00)], minRPM: hwMin, maxRPM: hwMax),
-            pmuCurve: makeZeroRPMCurve([(40, nil), (54, nil), (58, 0.10), (68, 0.45), (78, 1.00)], minRPM: hwMin, maxRPM: hwMax),
+            pmuCurve: makeZeroRPMCurve([(48, nil), (62, nil), (66, 0.08), (76, 0.42), (88, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             ssdCurve: makeZeroRPMCurve([(38, nil), (52, nil), (56, 0.10), (65, 0.45), (75, 1.00)], minRPM: hwMin, maxRPM: hwMax)
         )
 
@@ -575,7 +592,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 8,
             cpuCurve: makeZeroRPMCurve([(42, nil), (58, nil), (61, 0.05), (72, 0.38), (82, 0.80), (88, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             gpuCurve: makeZeroRPMCurve([(40, nil), (56, nil), (59, 0.05), (70, 0.40), (80, 0.82), (86, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
-            pmuCurve: makeZeroRPMCurve([(42, nil), (58, nil), (62, 0.12), (72, 0.55), (78, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
+            pmuCurve: makeZeroRPMCurve([(50, nil), (66, nil), (70, 0.10), (80, 0.52), (88, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             ssdCurve: makeZeroRPMCurve([(40, nil), (54, nil), (58, 0.12), (68, 0.55), (76, 1.00)], minRPM: hwMin, maxRPM: eveningMax)
         )
 
@@ -596,7 +613,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 6,
             cpuCurve: makeZeroRPMCurve([(45, nil), (63, nil), (66, 0.05), (75, 0.45), (84, 0.85), (88, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             gpuCurve: makeZeroRPMCurve([(42, nil), (60, nil), (64, 0.05), (74, 0.48), (82, 0.85), (86, 1.00)], minRPM: hwMin, maxRPM: nightMax),
-            pmuCurve: makeZeroRPMCurve([(44, nil), (60, nil), (64, 0.15), (73, 0.60), (78, 1.00)], minRPM: hwMin, maxRPM: nightMax),
+            pmuCurve: makeZeroRPMCurve([(52, nil), (68, nil), (72, 0.12), (81, 0.56), (88, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             ssdCurve: makeZeroRPMCurve([(42, nil), (56, nil), (60, 0.15), (68, 0.60), (75, 1.00)], minRPM: hwMin, maxRPM: nightMax)
         )
 
@@ -617,7 +634,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 12,
             cpuCurve: makeCurve([(36, 0.00), (50, 0.16), (62, 0.42), (74, 0.72), (84, 0.96), (88, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             gpuCurve: makeCurve([(35, 0.00), (48, 0.18), (60, 0.44), (72, 0.75), (82, 0.96), (86, 1.00)], minRPM: perfMin, maxRPM: hwMax),
-            pmuCurve: makeCurve([(38, 0.00), (52, 0.20), (64, 0.50), (74, 0.88), (80, 1.00)], minRPM: perfMin, maxRPM: hwMax),
+            pmuCurve: makeCurve([(44, 0.00), (58, 0.18), (70, 0.48), (80, 0.86), (88, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             ssdCurve: makeCurve([(36, 0.00), (48, 0.20), (58, 0.50), (68, 0.88), (76, 1.00)], minRPM: perfMin, maxRPM: hwMax)
         )
 
@@ -649,7 +666,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 10,
             cpuCurve: makeZeroRPMCurve([(40, nil), (53, nil), (56, 0.05), (67, 0.30), (77, 0.62), (88, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             gpuCurve: makeZeroRPMCurve([(38, nil), (51, nil), (55, 0.06), (66, 0.34), (76, 0.68), (85, 1.00)], minRPM: hwMin, maxRPM: hwMax),
-            pmuCurve: makeZeroRPMCurve([(40, nil), (54, nil), (58, 0.10), (68, 0.45), (78, 1.00)], minRPM: hwMin, maxRPM: hwMax),
+            pmuCurve: makeZeroRPMCurve([(48, nil), (62, nil), (66, 0.08), (76, 0.42), (88, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             ssdCurve: makeZeroRPMCurve([(38, nil), (52, nil), (56, 0.12), (66, 0.48), (75, 1.00)], minRPM: hwMin, maxRPM: hwMax)
         )
 
@@ -670,7 +687,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 8,
             cpuCurve: makeZeroRPMCurve([(42, nil), (58, nil), (61, 0.05), (72, 0.38), (82, 0.80), (88, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             gpuCurve: makeZeroRPMCurve([(40, nil), (56, nil), (59, 0.06), (70, 0.42), (80, 0.82), (86, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
-            pmuCurve: makeZeroRPMCurve([(42, nil), (58, nil), (62, 0.12), (72, 0.55), (78, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
+            pmuCurve: makeZeroRPMCurve([(50, nil), (66, nil), (70, 0.10), (80, 0.52), (88, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             ssdCurve: makeZeroRPMCurve([(40, nil), (54, nil), (58, 0.14), (68, 0.55), (76, 1.00)], minRPM: hwMin, maxRPM: eveningMax)
         )
 
@@ -691,7 +708,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 6,
             cpuCurve: makeZeroRPMCurve([(44, nil), (62, nil), (65, 0.05), (75, 0.45), (84, 0.85), (88, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             gpuCurve: makeZeroRPMCurve([(42, nil), (60, nil), (63, 0.05), (73, 0.48), (82, 0.85), (86, 1.00)], minRPM: hwMin, maxRPM: nightMax),
-            pmuCurve: makeZeroRPMCurve([(44, nil), (60, nil), (64, 0.14), (72, 0.58), (78, 1.00)], minRPM: hwMin, maxRPM: nightMax),
+            pmuCurve: makeZeroRPMCurve([(52, nil), (68, nil), (72, 0.12), (81, 0.56), (88, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             ssdCurve: makeZeroRPMCurve([(42, nil), (56, nil), (60, 0.15), (68, 0.58), (75, 1.00)], minRPM: hwMin, maxRPM: nightMax)
         )
 
@@ -712,7 +729,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 12,
             cpuCurve: makeCurve([(36, 0.00), (49, 0.16), (61, 0.42), (73, 0.72), (83, 0.96), (88, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             gpuCurve: makeCurve([(35, 0.00), (47, 0.18), (59, 0.46), (71, 0.76), (81, 0.96), (85, 1.00)], minRPM: perfMin, maxRPM: hwMax),
-            pmuCurve: makeCurve([(38, 0.00), (52, 0.20), (64, 0.50), (74, 0.88), (80, 1.00)], minRPM: perfMin, maxRPM: hwMax),
+            pmuCurve: makeCurve([(44, 0.00), (58, 0.18), (70, 0.48), (80, 0.86), (88, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             ssdCurve: makeCurve([(36, 0.00), (48, 0.20), (58, 0.50), (68, 0.88), (76, 1.00)], minRPM: perfMin, maxRPM: hwMax)
         )
 
@@ -744,7 +761,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 8,
             cpuCurve: makeCurve([(38, 0.00), (54, 0.06), (66, 0.25), (76, 0.55), (84, 0.85), (90, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             gpuCurve: makeCurve([(36, 0.00), (52, 0.06), (64, 0.28), (74, 0.58), (82, 0.88), (88, 1.00)], minRPM: hwMin, maxRPM: hwMax),
-            pmuCurve: makeCurve([(40, 0.00), (56, 0.10), (66, 0.38), (76, 0.78), (82, 1.00)], minRPM: hwMin, maxRPM: hwMax),
+            pmuCurve: makeCurve([(46, 0.00), (62, 0.08), (74, 0.36), (83, 0.74), (90, 1.00)], minRPM: hwMin, maxRPM: hwMax),
             ssdCurve: makeCurve([(38, 0.00), (50, 0.10), (60, 0.38), (70, 0.78), (78, 1.00)], minRPM: hwMin, maxRPM: hwMax)
         )
 
@@ -765,7 +782,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 6,
             cpuCurve: makeCurve([(40, 0.00), (58, 0.08), (68, 0.30), (78, 0.68), (86, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             gpuCurve: makeCurve([(38, 0.00), (56, 0.08), (66, 0.32), (76, 0.70), (84, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
-            pmuCurve: makeCurve([(42, 0.00), (58, 0.14), (68, 0.48), (76, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
+            pmuCurve: makeCurve([(48, 0.00), (66, 0.12), (76, 0.46), (86, 1.00)], minRPM: hwMin, maxRPM: eveningMax),
             ssdCurve: makeCurve([(40, 0.00), (52, 0.14), (62, 0.48), (72, 1.00)], minRPM: hwMin, maxRPM: eveningMax)
         )
 
@@ -786,7 +803,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 5,
             cpuCurve: makeCurve([(42, 0.00), (62, 0.10), (72, 0.38), (82, 0.80), (86, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             gpuCurve: makeCurve([(40, 0.00), (60, 0.10), (70, 0.40), (80, 0.82), (84, 1.00)], minRPM: hwMin, maxRPM: nightMax),
-            pmuCurve: makeCurve([(44, 0.00), (60, 0.15), (70, 0.55), (76, 1.00)], minRPM: hwMin, maxRPM: nightMax),
+            pmuCurve: makeCurve([(50, 0.00), (68, 0.14), (78, 0.52), (88, 1.00)], minRPM: hwMin, maxRPM: nightMax),
             ssdCurve: makeCurve([(42, 0.00), (54, 0.15), (64, 0.55), (72, 1.00)], minRPM: hwMin, maxRPM: nightMax)
         )
 
@@ -807,7 +824,7 @@ public enum TopologyProfiles {
             derivativeMaxBoostC: 10,
             cpuCurve: makeCurve([(35, 0.00), (48, 0.18), (60, 0.44), (72, 0.74), (80, 0.95), (86, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             gpuCurve: makeCurve([(34, 0.00), (46, 0.20), (58, 0.48), (70, 0.78), (78, 0.96), (84, 1.00)], minRPM: perfMin, maxRPM: hwMax),
-            pmuCurve: makeCurve([(38, 0.00), (50, 0.22), (62, 0.54), (72, 0.88), (78, 1.00)], minRPM: perfMin, maxRPM: hwMax),
+            pmuCurve: makeCurve([(42, 0.00), (56, 0.20), (68, 0.50), (79, 0.86), (88, 1.00)], minRPM: perfMin, maxRPM: hwMax),
             ssdCurve: makeCurve([(36, 0.00), (48, 0.22), (58, 0.54), (68, 0.88), (75, 1.00)], minRPM: perfMin, maxRPM: hwMax)
         )
 
