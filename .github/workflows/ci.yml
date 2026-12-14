@@ -63,29 +63,38 @@ jobs:
       - name: Run unit & multi-topology simulation tests (Swift Testing)
         run: swift test
 
-      - name: Build & verify Vane.app bundle
+      - name: Build & verify Vane.app bundles (arm64, x86_64, universal)
         run: |
           chmod +x scripts/build_app.sh
-          ./scripts/build_app.sh
-          test -d build/Vane.app
-          test -x build/Vane.app/Contents/MacOS/Vane
-          test -x build/Vane.app/Contents/MacOS/vanectl
-          test -x build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
-          test -f build/Vane.app/Contents/Resources/LICENSE
-          test -f build/Vane.app/Contents/Resources/ACKNOWLEDGMENTS.md
-          codesign --verify --strict build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
-          codesign --verify --deep --strict build/Vane.app
-          du -sh build/Vane.app
-          ARCH_TAG="$(uname -m)"
-          ditto -c -k --sequesterRsrc --keepParent build/Vane.app "build/Vane-macOS-${ARCH_TAG}.zip"
+          for ARCH in arm64 x86_64 universal; do
+            rm -rf build/Vane.app
+            ./scripts/build_app.sh --arch "$ARCH"
+            test -d build/Vane.app
+            test -x build/Vane.app/Contents/MacOS/Vane
+            test -x build/Vane.app/Contents/MacOS/vanectl
+            test -x build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
+            test -f build/Vane.app/Contents/Resources/LICENSE
+            test -f build/Vane.app/Contents/Resources/ACKNOWLEDGMENTS.md
+            codesign --verify --strict build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
+            codesign --verify --deep --strict build/Vane.app
+            echo "=== Package [$ARCH] ==="
+            file build/Vane.app/Contents/MacOS/Vane build/Vane.app/Contents/MacOS/vanectl build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
+            lipo -archs build/Vane.app/Contents/MacOS/Vane
+            lipo -archs build/Vane.app/Contents/MacOS/vanectl
+            lipo -archs build/Vane.app/Contents/Resources/com.lilongsky.vane.smc-helper
+            du -sh build/Vane.app
+            ditto -c -k --sequesterRsrc --keepParent build/Vane.app "build/Vane-macOS-${ARCH}.zip"
+          done
           ditto -c -k --sequesterRsrc .build/ci-helper/com.lilongsky.vane.smc-helper "build/vane-smc-helper-universal.zip"
-          echo "ARCH_TAG=${ARCH_TAG}" >> "$GITHUB_ENV"
+          shasum -a 256 build/Vane-macOS-*.zip build/vane-smc-helper-universal.zip
 
       - name: Upload Vane.app & universal helper artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Vane-macOS-${{ env.ARCH_TAG }}
+          name: Vane-macOS-packages
           path: |
-            build/Vane-macOS-${{ env.ARCH_TAG }}.zip
+            build/Vane-macOS-arm64.zip
+            build/Vane-macOS-x86_64.zip
+            build/Vane-macOS-universal.zip
             build/vane-smc-helper-universal.zip
           retention-days: 14

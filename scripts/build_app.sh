@@ -3,33 +3,105 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
-APP_BUNDLE="$BUILD_DIR/Vane.app"
+TARGET_ARCH="${VANE_ARCH:-$(uname -m)}"
+APP_BUNDLE="${VANE_APP_OUT:-$BUILD_DIR/Vane.app}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --arch)
+      if [[ $# -lt 2 ]]; then
+        echo "Usage: $0 [--arch arm64|x86_64|universal]" >&2
+        exit 1
+      fi
+      TARGET_ARCH="$2"
+      shift 2
+      ;;
+    --arch=*)
+      TARGET_ARCH="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--arch arm64|x86_64|universal]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      echo "Usage: $0 [--arch arm64|x86_64|universal]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+case "$TARGET_ARCH" in
+  arm64|x86_64|universal) ;;
+  *)
+    echo "ERROR: Unsupported architecture '$TARGET_ARCH' (expected arm64, x86_64, or universal)" >&2
+    exit 1
+    ;;
+esac
+
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 ICON_GEN_SWIFT="$BUILD_DIR/gen_icon.swift"
 
-echo "Building Vane release binaries..."
+build_slice() {
+  local arch="$1"
+  local stage_dir="$2"
+  echo "Building Vane release slice ($arch)..."
+  swift build -c release --arch "$arch" -Xswiftc -Osize
+  local bin_path
+  bin_path="$(swift build -c release --arch "$arch" -Xswiftc -Osize --show-bin-path)"
+  local vane_app_bin="$bin_path/VaneApp"
+  local vanectl_bin="$bin_path/vanectl"
+
+  if [[ ! -x "$vane_app_bin" || ! -x "$vanectl_bin" ]]; then
+    echo "Release binaries missing for $arch under $bin_path" >&2
+    exit 1
+  fi
+
+  rm -rf "$stage_dir"
+  mkdir -p "$stage_dir"
+  cp "$vane_app_bin" "$stage_dir/Vane"
+  cp "$vanectl_bin" "$stage_dir/vanectl"
+  strip -x "$stage_dir/Vane" "$stage_dir/vanectl"
+  chmod 755 "$stage_dir/Vane" "$stage_dir/vanectl"
+
+  if [[ "$(lipo -archs "$stage_dir/Vane")" != "$arch" ]] || [[ "$(lipo -archs "$stage_dir/vanectl")" != "$arch" ]]; then
+    echo "ERROR: Unexpected slice architecture for $arch" >&2
+    exit 1
+  fi
+}
+
 cd "$ROOT_DIR"
-swift build -c release -Xswiftc -Osize
-
-BIN_PATH="$(swift build -c release -Xswiftc -Osize --show-bin-path)"
-VANE_APP_BIN="$BIN_PATH/VaneApp"
-VANECTL_BIN="$BIN_PATH/vanectl"
-
-if [[ ! -x "$VANE_APP_BIN" || ! -x "$VANECTL_BIN" ]]; then
-  echo "Release binaries missing under $BIN_PATH" >&2
-  exit 1
-fi
-
 rm -rf "$APP_BUNDLE" "$ICONSET_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$ICONSET_DIR"
 
-cp "$VANE_APP_BIN" "$MACOS_DIR/Vane"
-cp "$VANECTL_BIN" "$MACOS_DIR/vanectl"
-strip -x "$MACOS_DIR/Vane" "$MACOS_DIR/vanectl"
-chmod 755 "$MACOS_DIR/Vane" "$MACOS_DIR/vanectl"
+if [[ "$TARGET_ARCH" == "universal" ]]; then
+  STAGE_ARM64="$BUILD_DIR/.stage-arm64"
+  STAGE_X86="$BUILD_DIR/.stage-x86_64"
+  build_slice arm64 "$STAGE_ARM64"
+  build_slice x86_64 "$STAGE_X86"
+  lipo -create "$STAGE_ARM64/Vane" "$STAGE_X86/Vane" -output "$MACOS_DIR/Vane"
+  lipo -create "$STAGE_ARM64/vanectl" "$STAGE_X86/vanectl" -output "$MACOS_DIR/vanectl"
+  chmod 755 "$MACOS_DIR/Vane" "$MACOS_DIR/vanectl"
+  rm -rf "$STAGE_ARM64" "$STAGE_X86"
+  for bin in "$MACOS_DIR/Vane" "$MACOS_DIR/vanectl"; do
+    ARCHS="$(lipo -archs "$bin")"
+    if [[ "$ARCHS" != *"arm64"* || "$ARCHS" != *"x86_64"* ]]; then
+      echo "ERROR: $bin missing arm64/x86_64 slices ($ARCHS)" >&2
+      exit 1
+    fi
+  done
+else
+  STAGE_SINGLE="$BUILD_DIR/.stage-$TARGET_ARCH"
+  build_slice "$TARGET_ARCH" "$STAGE_SINGLE"
+  cp "$STAGE_SINGLE/Vane" "$MACOS_DIR/Vane"
+  cp "$STAGE_SINGLE/vanectl" "$MACOS_DIR/vanectl"
+  chmod 755 "$MACOS_DIR/Vane" "$MACOS_DIR/vanectl"
+  rm -rf "$STAGE_SINGLE"
+fi
 
 # Generate vector-drawn AppIcon.icns via CoreGraphics Swift script (zero external raster assets)
 cat > "$ICON_GEN_SWIFT" <<'SWIFT'
@@ -237,8 +309,13 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 
 SIZE_KB=$(du -sk "$APP_BUNDLE" | awk '{print $1}')
 BYTES_TOTAL=$(find "$APP_BUNDLE" -type f -exec stat -f '%z' {} + | awk '{s+=$1} END{print s+0}')
-MAX_BYTES="${VANE_MAX_BUNDLE_BYTES:-2500000}"
-echo "Built $APP_BUNDLE (${SIZE_KB} KB on disk, ${BYTES_TOTAL} file bytes)"
+if [[ "$TARGET_ARCH" == "universal" ]]; then
+  DEFAULT_MAX_BYTES=5500000
+else
+  DEFAULT_MAX_BYTES=3000000
+fi
+MAX_BYTES="${VANE_MAX_BUNDLE_BYTES:-$DEFAULT_MAX_BYTES}"
+echo "Built $APP_BUNDLE [$TARGET_ARCH] (${SIZE_KB} KB on disk, ${BYTES_TOTAL} file bytes)"
 if [[ "$BYTES_TOTAL" -ge "$MAX_BYTES" ]]; then
   echo "ERROR: Vane.app exceeds ${MAX_BYTES} byte limit (${BYTES_TOTAL} bytes)" >&2
   exit 1

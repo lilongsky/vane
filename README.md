@@ -165,7 +165,7 @@ vanectl benchmark
 ## Build & Install
 
 ### Requirements & Code Signing Note
-- macOS 13.0 (Ventura) or later (Apple Silicon & Intel; `Vane.app` builds for the host architecture (`arm64` on Apple Silicon CI/Macs, `x86_64` on Intel Macs), while the bundled privileged helper `com.lilongsky.vane.smc-helper` is compiled universal `arm64 + x86_64`).
+- macOS 13.0 (Ventura) or later (Apple Silicon & Intel; prebuilt GitHub Releases are published as separate `arm64` and `x86_64` (Intel, experimental) builds plus a combined `universal` (`arm64 + x86_64`) bundle, and the embedded privileged helper `com.lilongsky.vane.smc-helper` is always compiled universal `arm64 + x86_64`).
 - Swift 5.9+ package compatibility (`Package.swift`); **Xcode 16+ / Swift 6.0+ toolchain** is required to run the `Swift Testing` (`import Testing`) test suite via `swift test`.
 - **Gatekeeper / Ad-Hoc Signing**: Source-built and CI-built `Vane.app` bundles use ad-hoc signing (`codesign --sign -`) without a paid Apple Developer ID notarization ticket, so `spctl --assess` reports an unnotarized / ad-hoc binary. Keep macOS Gatekeeper enabled: build from source locally or explicitly allow your built copy in **System Settings → Privacy & Security** (notarized `SMAppService` + XPC is the target path for Developer-ID distribution).
 
@@ -178,9 +178,9 @@ cd vane
 swift build -c release
 swift test
 
-# Package Vane.app (embeds vanectl, universal com.lilongsky.vane.smc-helper, AppIcon.icns, LICENSE & ACKNOWLEDGMENTS.md)
+# Package Vane.app (defaults to host arch; pass --arch arm64, x86_64, or universal)
 chmod +x scripts/build_app.sh
-./scripts/build_app.sh
+./scripts/build_app.sh --arch universal
 ```
 
 ### Install Privileged Helper (Optional — Required for Fan Speed Control)

@@ -143,7 +143,7 @@ vanectl benchmark
 ## 编译与安装
 
 ### 环境要求与签名说明
-- macOS 13.0 (Ventura) 或更高版本（支持 Apple Silicon 与 Intel；`Vane.app` 按宿主架构编译——Apple Silicon 上为 `arm64`、Intel Mac 上为 `x86_64`，内嵌的提权 Helper `com.lilongsky.vane.smc-helper` 则为 `arm64 + x86_64` 通用二进制）
+- macOS 13.0 (Ventura) 或更高版本（支持 Apple Silicon 与 Intel；GitHub Releases 同时提供独立的 `arm64`、`x86_64`（Intel，实验性）以及二合一 `universal`（`arm64 + x86_64`）压缩包，所有包内嵌的提权 Helper `com.lilongsky.vane.smc-helper` 均为 `arm64 + x86_64` 通用二进制）
 - `Package.swift` 保持 Swift 5.9+ 兼容；运行基于 `Swift Testing`（`import Testing`）的 `swift test` 需 **Xcode 16+ / Swift 6.0+ 工具链**
 - **Gatekeeper 与临时签名（Ad-Hoc Signing）说明**：从源码或 CI 构建的 `Vane.app` 使用本地临时签名（`codesign --sign -`），不含付费 Apple Developer ID 公证票据，因此 `spctl --assess` 会提示未公证的临时签名应用。请勿全局关闭 Gatekeeper：建议在本机从源码编译使用，或在 **系统设置 → 隐私与安全性** 中针对您自己构建的应用单独放行（若未来进行 Developer ID 公证分发，将迁移至 `SMAppService` + XPC 架构）。
 
@@ -156,9 +156,9 @@ cd vane
 swift build -c release
 swift test
 
-# 打包 Vane.app（自动嵌入 vanectl、通用二进制 com.lilongsky.vane.smc-helper、AppIcon.icns、LICENSE 与 ACKNOWLEDGMENTS.md）
+# 打包 Vane.app（默认按本机架构构建；支持传入 --arch arm64 | x86_64 | universal）
 chmod +x scripts/build_app.sh
-./scripts/build_app.sh
+./scripts/build_app.sh --arch universal
 ```
 
 ### 安装与卸载提权 Helper
