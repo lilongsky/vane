@@ -10,9 +10,9 @@ on:
 jobs:
   build-and-test:
     name: Build, Test & Bundle Vane.app
-    # Requires Xcode 16+ / Swift 6+ toolchain for Swift Testing (`import Testing`),
-    # while Package.swift maintains swift-tools-version: 5.9 compatibility.
-    runs-on: macos-15
+    # macos-15-intel provides Xcode 16+ universal macOS SDK without arm64 runner capacity
+    # throttling, and runs --selftest + 51 Swift Testing cases natively on Intel x86_64.
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
