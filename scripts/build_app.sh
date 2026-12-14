@@ -49,10 +49,11 @@ ICON_GEN_SWIFT="$BUILD_DIR/gen_icon.swift"
 build_slice() {
   local arch="$1"
   local stage_dir="$2"
+  local scratch_dir="$ROOT_DIR/.build/arch-$arch"
   echo "Building Vane release slice ($arch)..."
-  swift build -c release --arch "$arch" -Xswiftc -Osize
+  swift build --scratch-path "$scratch_dir" -c release --arch "$arch" -Xswiftc -Osize
   local bin_path
-  bin_path="$(swift build -c release --arch "$arch" -Xswiftc -Osize --show-bin-path)"
+  bin_path="$(swift build --scratch-path "$scratch_dir" -c release --arch "$arch" -Xswiftc -Osize --show-bin-path)"
   local vane_app_bin="$bin_path/VaneApp"
   local vanectl_bin="$bin_path/vanectl"
 
