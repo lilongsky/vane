@@ -150,14 +150,26 @@ final class DashboardPageVC: NSViewController {
             ),
             (
                 L10n.text(lang, zh: "机身 / 进风", en: "Skin / Intake"),
-                snap.skinTemp > 0 ? snap.skinTemp : snap.ambientTemp,
-                L10n.text(lang, zh: String(format: "进风 %.1f°C", snap.ambientTemp), en: String(format: "Ambient %.1f°C", snap.ambientTemp))
+                (snap.hasSkinTelemetry && snap.skinTemp > 0)
+                    ? snap.skinTemp
+                    : (snap.hasAmbientTelemetry ? snap.ambientTemp : .nan),
+                {
+                    if snap.hasSkinTelemetry && snap.skinTemp > 0 {
+                        return snap.hasAmbientTelemetry
+                            ? L10n.text(lang, zh: String(format: "进风 %.1f°C", snap.ambientTemp), en: String(format: "Ambient %.1f°C", snap.ambientTemp))
+                            : L10n.text(lang, zh: "无进风探头", en: "No Intake Sensor")
+                    }
+                    if snap.hasAmbientTelemetry {
+                        return L10n.text(lang, zh: "进风实测", en: "Intake Sensor")
+                    }
+                    return L10n.text(lang, zh: "无进风探头", en: "No Intake Sensor")
+                }()
             )
         ]
 
         for (idx, spec) in cardSpecs.enumerated() where idx < domainCards.count {
             domainCards[idx].title.stringValue = spec.0
-            domainCards[idx].value.stringValue = L10n.formatTemp(spec.1)
+            domainCards[idx].value.stringValue = spec.1.isFinite ? L10n.formatTemp(spec.1) : "--°C"
             domainCards[idx].value.textColor = idx == 4 ? .labelColor : VaneUI.thermalColor(for: spec.1)
             domainCards[idx].subtitle.stringValue = spec.2
         }

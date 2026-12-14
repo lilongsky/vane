@@ -50,6 +50,10 @@ func formatPMUSummary(_ snap: ThermalSnapshot) -> String {
     return String(format: "%.1f°C", snap.pmuMax)
 }
 
+func formatAmbientSummary(_ snap: ThermalSnapshot) -> String {
+    snap.hasAmbientTelemetry ? String(format: "%.1f°C", snap.ambientTemp) : "无进风探头 (N/A)"
+}
+
 func runCLI() throws {
     let args = Array(CommandLine.arguments.dropFirst())
     guard let cmd = args.first else {
@@ -75,13 +79,13 @@ func runCLI() throws {
             print("Profile:    \(live.decision.activeProfileNameEN) (\(live.decision.activeProfileID)) [\(live.decision.reason)]")
             print("Driver:     \(live.decision.primaryDriver) · Safety=\(live.decision.safetyActive ? "ACTIVE" : "OK")")
             print(String(
-                format: "Temps:      CPU=%.1f°C (eff %.1f°C) | GPU=%.1f°C | PMU=%@ | SSD=%.1f°C | Ambient=%.1f°C",
+                format: "Temps:      CPU=%.1f°C (eff %.1f°C) | GPU=%.1f°C | PMU=%@ | SSD=%.1f°C | Ambient=%@",
                 live.snapshot.cpuHot,
                 live.decision.effectiveCPUC,
                 live.snapshot.gpuHot,
                 formatPMUSummary(live.snapshot) as NSString,
                 live.snapshot.ssdMax,
-                live.snapshot.ambientTemp
+                formatAmbientSummary(live.snapshot) as NSString
             ))
             for fan in live.snapshot.fans {
                 let target = fan.index < live.decision.perFanTargetRPM.count ? live.decision.perFanTargetRPM[fan.index] : fan.targetRPM
@@ -123,8 +127,8 @@ func runCLI() throws {
         print("Topology:   \(dec.topology.displayNameEN)")
         print("Profile:    \(dec.activeProfileNameEN) (\(dec.activeProfileID)) [\(dec.reason)]")
         print(String(
-            format: "Temps:      CPU=%.1f°C | GPU=%.1f°C | PMU=%@ | SSD=%.1f°C | Ambient=%.1f°C",
-            snap.cpuHot, snap.gpuHot, formatPMUSummary(snap) as NSString, snap.ssdMax, snap.ambientTemp
+            format: "Temps:      CPU=%.1f°C | GPU=%.1f°C | PMU=%@ | SSD=%.1f°C | Ambient=%@",
+            snap.cpuHot, snap.gpuHot, formatPMUSummary(snap) as NSString, snap.ssdMax, formatAmbientSummary(snap) as NSString
         ))
         for fan in snap.fans {
             print(String(
